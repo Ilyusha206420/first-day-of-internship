@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	startPointMethod    = "START_POINT"
-	internalMsgMethod   = "INTERNAL_MSG"
-	playerReplicaMethod = "PLAYER_REPLICA"
-	npcReplicaMethod    = "NPC_REPLICA"
+	startPointMethod    = domain.NodeMethodStartPoint
+	internalMsgMethod   = domain.NodeMethodInternalMsg
+	playerReplicaMethod = domain.NodeMethodPlayerReplica
+	npcReplicaMethod    = domain.NodeMethodNPCReplica
 )
 
 type GraphSeederRepository interface {
@@ -25,9 +25,11 @@ type GraphSeederRepository interface {
 }
 
 type dialogBlock struct {
-	InternalMessage string   `json:"internal message,omitempty"`
-	PlayerMessages  []string `json:"player messages,omitempty"`
-	NPCMessages     []string `json:"npc messages,omitempty"`
+	SymptomComplexID string   `json:"symptom_complex_id,omitempty"`
+	InternalMessage  string   `json:"internal message,omitempty"`
+	AfterTests       bool     `json:"after_tests,omitempty"`
+	PlayerMessages   []string `json:"player messages,omitempty"`
+	NPCMessages      []string `json:"npc messages,omitempty"`
 }
 
 func CompareAndSeed(ctx context.Context, filePath string, repo GraphSeederRepository) error {
@@ -81,22 +83,35 @@ func buildGraph(scenarios [][]dialogBlock) ([]*domain.Node, error) {
 	}
 
 	start := addNode(startPointMethod, "")
+	exit := addNode(domain.NodeMethodExitPoint, "")
 	for scenarioIndex, scenario := range scenarios {
 		if len(scenario) == 0 {
 			return nil, fmt.Errorf("scenario %d is empty", scenarioIndex+1)
 		}
 		first := scenario[0]
-		if strings.TrimSpace(first.InternalMessage) == "" ||
+		symptomComplexID := strings.TrimSpace(first.SymptomComplexID)
+		if symptomComplexID == "" || strings.TrimSpace(first.InternalMessage) == "" ||
 			len(first.PlayerMessages) != 0 ||
 			len(first.NPCMessages) != 0 {
-			return nil, fmt.Errorf("scenario %d must start with an internal message", scenarioIndex+1)
+			return nil, fmt.Errorf("scenario %d must start with a symptom complex id and internal message", scenarioIndex+1)
 		}
 
 		internal := addNode(internalMsgMethod, first.InternalMessage)
+		internal.SymptomComplexID = symptomComplexID
 		connect([]*domain.Node{start}, []*domain.Node{internal})
 		previous := []*domain.Node{internal}
+		afterTestsAdded := false
 
 		for blockIndex, block := range scenario[1:] {
+			if block.AfterTests {
+				if afterTestsAdded {
+					return nil, fmt.Errorf("scenario %d contains more than one after_tests block", scenarioIndex+1)
+				}
+				gate := addNode(domain.NodeMethodAssessmentPoint, "")
+				connect(previous, []*domain.Node{gate})
+				previous = []*domain.Node{gate}
+				afterTestsAdded = true
+			}
 			if strings.TrimSpace(block.InternalMessage) != "" ||
 				len(block.PlayerMessages) == 0 ||
 				len(block.NPCMessages) == 0 {
@@ -124,12 +139,25 @@ func buildGraph(scenarios [][]dialogBlock) ([]*domain.Node, error) {
 
 			npcMessages := make([]*domain.Node, 0, len(block.NPCMessages))
 			for _, message := range block.NPCMessages {
-				npcMessages = append(npcMessages, addNode(npcReplicaMethod, message))
+				npcMessages = append(npcMessages, addNode(npcReplicaMethod, normalizeNPCMessage(message)))
 			}
 			connect(players, npcMessages)
 			previous = npcMessages
 		}
+		if !afterTestsAdded {
+			return nil, fmt.Errorf("scenario %d is missing an after_tests block", scenarioIndex+1)
+		}
+		connect(previous, []*domain.Node{exit})
 	}
 
 	return nodes, nil
+}
+
+func normalizeNPCMessage(message string) string {
+	message = strings.TrimSpace(message)
+	message = strings.TrimSpace(strings.TrimLeft(message, "."))
+	if message == "" {
+		return "*молчит*"
+	}
+	return message
 }
