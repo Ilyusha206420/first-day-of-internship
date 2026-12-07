@@ -11,10 +11,21 @@ var (
 	IncorrectPassLen = errors.New("password must be at least 8 characters long and at most 64 characters long")
 )
 
+const (
+	RoleAdmin  = "admin"
+	RoleReader = "reader"
+	RolePlayer = "player"
+)
+
 type User struct {
 	ID           int64
 	PublicID     uuid.UUID
 	Name         string
+	Email        string
+	FullName     string
+	Course       int
+	UniversityID int64
+	Role         string
 	PasswordHash string
 }
 

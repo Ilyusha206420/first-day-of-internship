@@ -17,16 +17,79 @@ func NewGraphRepo(db *sqlx.DB) *GraphRepo {
 	return &GraphRepo{db: db}
 }
 
+func (r *GraphRepo) FindByMethod(ctx context.Context, method string) ([]*domain.Node, error) {
+	var rows []struct {
+		ID               int64          `db:"id"`
+		Method           string         `db:"method_name"`
+		SymptomComplexID string         `db:"symptom_complex_id"`
+		Content          sql.NullString `db:"content_data"`
+	}
+	query := `
+		SELECT n.id, m.method_name, n.symptom_complex_id, c.data AS content_data
+		FROM nodes n
+		JOIN methods m ON m.id = n.method_id
+		LEFT JOIN contents c ON c.id = n.content_id
+		WHERE m.method_name = $1`
+	if err := r.db.SelectContext(ctx, &rows, query, method); err != nil {
+		return nil, err
+	}
+
+	nodes := make([]*domain.Node, 0, len(rows))
+	for _, row := range rows {
+		var content *domain.Content
+		if row.Content.Valid {
+			content = domain.NewContent(0, row.Content.String)
+		}
+		node := domain.NewNode(row.ID, row.Method, content)
+		node.SymptomComplexID = row.SymptomComplexID
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
+}
+
+func (r *GraphRepo) FindNext(ctx context.Context, nodeID int64) ([]*domain.Node, error) {
+	var rows []struct {
+		ID               int64          `db:"id"`
+		Method           string         `db:"method_name"`
+		SymptomComplexID string         `db:"symptom_complex_id"`
+		Content          sql.NullString `db:"content_data"`
+	}
+	query := `
+		SELECT n.id, m.method_name, n.symptom_complex_id, c.data AS content_data
+		FROM edges e
+		JOIN nodes n ON n.id = e.tgt_id
+		JOIN methods m ON m.id = n.method_id
+		LEFT JOIN contents c ON c.id = n.content_id
+		WHERE e.src_id = $1`
+	if err := r.db.SelectContext(ctx, &rows, query, nodeID); err != nil {
+		return nil, err
+	}
+
+	nodes := make([]*domain.Node, 0, len(rows))
+	for _, row := range rows {
+		var content *domain.Content
+		if row.Content.Valid {
+			content = domain.NewContent(0, row.Content.String)
+		}
+		node := domain.NewNode(row.ID, row.Method, content)
+		node.SymptomComplexID = row.SymptomComplexID
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
+}
+
 type graphNodeSignature struct {
-	method     string
-	content    string
-	hasContent bool
+	method           string
+	symptomComplexID string
+	content          string
+	hasContent       bool
 }
 
 type graphStoredNode struct {
-	ID          int64          `db:"id"`
-	Method      sql.NullString `db:"method_name"`
-	ContentData sql.NullString `db:"content_data"`
+	ID               int64          `db:"id"`
+	Method           sql.NullString `db:"method_name"`
+	SymptomComplexID string         `db:"symptom_complex_id"`
+	ContentData      sql.NullString `db:"content_data"`
 }
 
 type graphStoredEdge struct {
@@ -77,7 +140,7 @@ func (r *GraphRepo) Sync(ctx context.Context, graphNodes []*domain.Node) error {
 		}
 		methodIDs[configID] = methodID
 
-		signature := graphNodeSignature{method: node.Method}
+		signature := graphNodeSignature{method: node.Method, symptomComplexID: node.SymptomComplexID}
 		if node.Cont != nil {
 			contentID, err := ensureGraphContent(ctx, tx, node.Cont.Data)
 			if err != nil {
@@ -92,7 +155,7 @@ func (r *GraphRepo) Sync(ctx context.Context, graphNodes []*domain.Node) error {
 
 	var existingNodes []graphStoredNode
 	query := `
-		SELECT n.id, m.method_name, c.data AS content_data
+		SELECT n.id, m.method_name, n.symptom_complex_id, c.data AS content_data
 		FROM nodes n
 		LEFT JOIN methods m ON m.id = n.method_id
 		LEFT JOIN contents c ON c.id = n.content_id
@@ -106,7 +169,7 @@ func (r *GraphRepo) Sync(ctx context.Context, graphNodes []*domain.Node) error {
 		if !node.Method.Valid {
 			continue
 		}
-		signature := graphNodeSignature{method: node.Method.String}
+		signature := graphNodeSignature{method: node.Method.String, symptomComplexID: node.SymptomComplexID}
 		if node.ContentData.Valid {
 			signature.content = node.ContentData.String
 			signature.hasContent = true
@@ -131,8 +194,8 @@ func (r *GraphRepo) Sync(ctx context.Context, graphNodes []*domain.Node) error {
 			contentID = id.Int64
 		}
 		var databaseID int64
-		query := `INSERT INTO nodes (method_id, content_id) VALUES ($1, $2) RETURNING id`
-		if err := tx.QueryRowxContext(ctx, query, methodIDs[configID], contentID).Scan(&databaseID); err != nil {
+		query := `INSERT INTO nodes (method_id, content_id, symptom_complex_id) VALUES ($1, $2, $3) RETURNING id`
+		if err := tx.QueryRowxContext(ctx, query, methodIDs[configID], contentID, node.SymptomComplexID).Scan(&databaseID); err != nil {
 			return fmt.Errorf("insert graph node %d: %w", configID, err)
 		}
 		databaseIDs[configID] = databaseID
